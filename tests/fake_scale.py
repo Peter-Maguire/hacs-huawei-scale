@@ -80,6 +80,7 @@ class FakeScale:
         answer_auth: bool = True,
         work_key_reply_encrypted: bool = True,
         with_gatt: bool = True,
+        answer_status: bool = True,
     ) -> None:
         self.address = address
         self.secrets = secrets
@@ -89,6 +90,7 @@ class FakeScale:
         self.reject_work_key = reject_work_key
         self.answer_auth = answer_auth
         self.work_key_reply_encrypted = work_key_reply_encrypted
+        self.answer_status = answer_status  # False: fw 1.0.1.108 never answers polls
         self.services = FakeServices() if with_gatt else _EmptyServices()
 
         self.work_key: bytes | None = None
@@ -204,7 +206,8 @@ class FakeScale:
                 self.disconnect_on_poll()
                 return
             ready = self.polls >= self.status_ready_after
-            self._notify(uuid, b"\x00" if ready else b"\x01")
+            if self.answer_status:
+                self._notify(uuid, b"\x00" if ready else b"\x01")
             if ready and self.polls == self.status_ready_after:
                 self._notify(p.CHR_REALTIME_WEIGHT, self.realtime, encrypted=True)
         elif uuid == p.CHR_PRODUCT_INFO:
