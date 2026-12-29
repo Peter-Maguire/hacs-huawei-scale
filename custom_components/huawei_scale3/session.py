@@ -36,6 +36,9 @@ USER_INFO_ACK_TIMEOUT = 3.0
 STATUS_POLL_INTERVAL = 3.0
 MAX_STATUS_POLLS = 30
 FINAL_REQUEST_GRACE = 6.0
+#: Once a weight arrived, how long to wait for a better frame (impedance) before
+#: publishing weight only. Some firmwares never answer the status poll.
+WEIGHT_ONLY_GRACE = 20.0
 HISTORY_RECORD_TIMEOUT = 6.0
 MAX_HISTORY_RECORDS = 64
 #: Upper bound for the weighing itself (the scale needs ~20-25 s).
@@ -306,6 +309,7 @@ class Scale3Session:
                 "device does not expose the Huawei Hagrid GATT layout "
                 "(is this really a Huawei Scale 3?)"
             )
+        await self._check_gatt_table()
         self._on_state("authenticating")
         await self._authenticate()
         await self._subscribe(_PHASE_SYNC)
@@ -318,6 +322,26 @@ class Scale3Session:
             await self._subscribe(_PHASE_HISTORY)
             self._on_state("reading_history")
             await self._drain_history()
+
+    async def _check_gatt_table(self) -> None:
+        """Abort early if service discovery was incomplete (stale/partial cache).
+
+        Without the realtime characteristic no weight can ever arrive, so drop
+        the cached services: the next connection discovers them again.
+        """
+        if self._characteristic(p.SVC_BODY_COMPOSITION, p.CHR_REALTIME_WEIGHT) is not None:
+            return
+        cleared = False
+        clear_cache = getattr(self._client, "clear_cache", None)
+        if clear_cache is not None:
+            try:
+                cleared = bool(await clear_cache())
+            except Exception as err:  # noqa: BLE001 - best effort
+                _LOGGER.debug("Could not clear the GATT cache: %s", err)
+        raise SessionError(
+            "incomplete Bluetooth service list, realtime weight is missing "
+            f"(cache cleared: {cleared}); step on the scale again"
+        )
 
     async def _authenticate(self) -> None:
         await self._write(p.SVC_USER_DATA, p.CHR_REQUEST_AUTH, b"")
@@ -414,6 +438,7 @@ class Scale3Session:
 
         can_poll = self._characteristic(p.SVC_CURRENT_TIME, p.CHR_STATUS_POLL) is not None
         pending: p.WeightMeasurement | None = None
+        pending_deadline: float | None = None
         polls = 0
         next_poll = loop.time()
         final_requested_at: float | None = None
@@ -421,6 +446,10 @@ class Scale3Session:
 
         while True:
             now = loop.time()
+            if pending is not None and pending_deadline is not None and now >= pending_deadline:
+                _LOGGER.debug("No impedance or final status received; publishing weight only")
+                self._publish(pending)
+                return
             if now >= deadline:
                 break
             if can_poll and polls < MAX_STATUS_POLLS and now >= next_poll:
@@ -444,10 +473,18 @@ class Scale3Session:
                 wake = min(next_poll, deadline)  # next status poll / final data request
             else:
                 wake = deadline
+            if pending_deadline is not None:
+                wake = min(wake, pending_deadline)
             try:
                 kind, payload = await self._get(max(0.01, wake - now))
             except TimeoutError:
                 continue
+            except SessionError:
+                if pending is None:
+                    raise
+                # The link dropped after the weight arrived: keep that weight.
+                self._publish(pending)
+                return
 
             if kind == "realtime":
                 measurement = p.parse_realtime_measurement(payload)
@@ -457,6 +494,8 @@ class Scale3Session:
                     )
                     continue
                 pending = measurement
+                if pending_deadline is None:
+                    pending_deadline = loop.time() + WEIGHT_ONLY_GRACE
                 if measurement.impedance_ohm is not None:
                     # Weight + impedance present: this is the complete reading.
                     self._publish(measurement)

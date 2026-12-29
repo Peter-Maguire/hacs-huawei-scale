@@ -15,6 +15,7 @@ def fast_session_timers(monkeypatch):
     monkeypatch.setattr(session, "USER_INFO_ACK_TIMEOUT", 0.2)
     monkeypatch.setattr(session, "HISTORY_RECORD_TIMEOUT", 0.1)
     monkeypatch.setattr(session, "FINAL_REQUEST_GRACE", 0.1)
+    monkeypatch.setattr(session, "WEIGHT_ONLY_GRACE", 0.1)
     monkeypatch.setattr(session, "MEASUREMENT_TIMEOUT", 1.0)
     monkeypatch.setattr(session, "MAX_STATUS_POLLS", 5)
 
